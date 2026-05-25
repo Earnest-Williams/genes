@@ -1,0 +1,14 @@
+# Mamba/Conda environment specification for 'genes'
+# Edit me to add your project's dependencies!
+name: genes
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  - pandas
+  - numpy
+  - scipy
+  - matplotlib
+  - pip:
+    - dearpygui

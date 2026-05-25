@@ -1,0 +1,11 @@
+{
+  "simple-python-error-repair-gate": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python scripts/antigravity_simple_error_gate.py",
+        "timeout": 60
+      }
+    ]
+  }
+}
