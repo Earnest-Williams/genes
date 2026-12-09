@@ -1,4 +1,5 @@
 """Shared logic for case dossier construction."""
+from lineage_cases import lineage_cases
 from copy import deepcopy
 from typing import Dict, Any, List
 from actions import validate_action, get_school_recommendation
@@ -82,6 +83,8 @@ def build_case_dossier(village, individual_id: str, *, include_rulings: bool = T
 
     return deepcopy({
         **({"rulings": ind.rulings} if include_rulings else {}),
+        "lineage_cases": [case for case in lineage_cases(village)
+                          if individual_id in (case["ancestor_id"], case["descendant_id"])],
         "identity": {
             "id": ind.id,
             "name": ind.name,

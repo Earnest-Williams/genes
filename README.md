@@ -108,3 +108,17 @@ Run `python main.py` (or `python smoke_test.py`) and let us know what to tackle 
 
 **Project created and iterated with Grok.**
 
+
+### Reopening a family case
+
+When the simulation records a rare child's manifestation, the docket links it to
+each earlier applied ruling on a parent or grandparent. Open the docket entry to
+read the original officer's ruling and its saved evidence, then open the child's
+file to inspect the later observation. Both files link back to one another.
+The link records grounds for review. The officer decides whether the new evidence
+warrants another action.
+
+Headless clients receive these links in `docket.list` and in `case.get` under
+`lineage_cases`. Ruling numbers start at one within the ancestor's case file.
+Links follow recorded parent IDs across surnames. A deferred action or a ruling
+issued in the manifestation's generation does not qualify.
