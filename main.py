@@ -395,6 +395,14 @@ def create_radar_plot_data(ind: Individual) -> tuple[int, int, list[float]]:
     plt.close(fig)
     return width, height, rgba_flat.tolist()
 
+def submit_ruling(sender, app_data, user_data):
+    pid, action = user_data
+    response = api.execute("case.action", {"id": pid, "action": action})
+    refresh_all_tabs()
+    update_detail_panel(village.get_individual(pid))
+    dpg.set_value("status_text", response.get("error") or f"Recorded {action}.")
+
+
 def update_detail_panel(ind: Individual):
     """Update right panel (Case File) with robust error handling."""
     if dpg.does_item_exist("detail_text"):
@@ -510,46 +518,24 @@ def update_detail_panel(ind: Individual):
             from actions import validate_action
             val, err = validate_action(ind, act)
             if val:
-                def _do_action(s, a, u=(ind, act)):
-                    p_obj, act_name = u
-                    from actions import apply_action_rules
-                    # Rely exclusively on shared apply_action_rules (no duplicate evidence). GUI parity with API.
-                    res = apply_action_rules(
-                        p_obj,
-                        act_name,
-                        generation=village.generation,
-                        shire_state=village.shire,
-                        actor_name="Under-Shire Reeve"
-                    )
-                    refresh_all_tabs()
-                    update_detail_panel(p_obj)
-                    if res.get("ok", False):
-                        dpg.set_value("status_text", f"Action {act_name} successfully applied to {p_obj.name}.")
-                    else:
-                        dpg.set_value("status_text", f"Deferred: {res.get('error', 'unknown')}")
-                dpg.add_button(label=f"Execute: {act}", callback=_do_action, width=-1)
+                dpg.add_button(label=f"Execute: {act}", callback=submit_ruling, user_data=(ind.id, act), width=-1)
             else:
                 dpg.add_text(f"  [Blocked] {act}: {err}", color=(255, 100, 100), wrap=380)
                 if "requires age" in (err or ""):
-                    def _defer_action(s, a, u=(ind, act, err)):
-                        p_obj, act_name, block_err = u
-                        from traits import add_evidence
-                        # Still use helper for explicit defer button (consistent with apply_action_rules deferred path)
-                        add_evidence(
-                            p_obj.profile,
-                            f"Recommended for {act_name.lower()} at age {p_obj.age}; deferred pending maturity.",
-                            origin_type="player",
-                            origin_name="Under-Shire Reeve",
-                            generation=village.generation,
-                            reliability="confirmed",
-                            created_by_action=act_name,
-                            tags=["deferred_action", act_name],
-                            supporting_case_ids=[p_obj.id]
-                        )
-                        refresh_all_tabs()
-                        update_detail_panel(p_obj)
-                        dpg.set_value("status_text", f"Deferred action {act_name} registered in case history.")
-                    dpg.add_button(label=f"Defer Action: {act}", callback=_defer_action, width=-1)
+                    dpg.add_button(label=f"Defer Action: {act}", callback=submit_ruling, user_data=(ind.id, act), width=-1)
+        for number, ruling in enumerate(dossier["rulings"], 1):
+            with dpg.tree_node(label=f"Ruling {number} | Generation {ruling['generation']} | {ruling['action']} | {ruling['outcome']}"):
+                dpg.add_text(f"Officer: {ruling['officer']}")
+                if ruling.get("reason"):
+                    dpg.add_text(ruling["reason"], wrap=380)
+                basis = ruling["basis"]
+                dpg.add_text(f"At decision: {basis['profile']['status']} | {basis['profile']['risk']} risk")
+                for finding in basis["bureau_notes"]["why_flagged"]:
+                    dpg.add_text(finding, wrap=380)
+                for evidence in basis["profile"]["evidence"]:
+                    dpg.add_text(evidence["text"], wrap=380)
+                with dpg.tree_node(label="Complete case file at decision"):
+                    dpg.add_text(json.dumps(basis, indent=2, ensure_ascii=False), wrap=380)
         dpg.add_separator()
         
         # 9. Action History
@@ -683,6 +669,13 @@ def show_exceptions():
         else:
             dpg.add_text("No exceptional individuals yet. Advance simulation or apply nudges toward Aether.")
 
+def open_archive():
+    response = api.execute("archive.load")
+    if response["ok"]:
+        refresh_all_tabs()
+    dpg.set_value("status_text", response.get("error") or "Archive opened.")
+
+
 def create_main_ui():
     """Build the full Dear PyGui interface."""
     dpg.create_context()
@@ -717,7 +710,7 @@ def create_main_ui():
             dpg.add_menu_item(label="Flag Suspects", callback=show_exceptions)
             dpg.add_menu_item(label="Project Consequences", callback=run_monte_carlo)
             dpg.add_menu_item(label="Archive Ledger", callback=lambda: (village.save_to_json("census_archive.json"), refresh_all_tabs(), dpg.set_value("status_text", "Ledger archived with full state.")))
-            dpg.add_menu_item(label="Open Archive", callback=lambda: (village.load_from_json("census_archive.json"), refresh_all_tabs(), dpg.set_value("status_text", "Archive opened - population restored from JSON.")))
+            dpg.add_menu_item(label="Open Archive", callback=open_archive)
             dpg.add_spacer(width=800)  # Push Settings to the right side of menu bar
             dpg.add_menu_item(label="Settings", callback=show_settings_window)
 

@@ -10,6 +10,8 @@ import numpy as np
 import pandas as pd
 from dataclasses import dataclass, field
 from typing import List, Dict, Optional, Tuple, Any
+import os
+import tempfile
 import uuid
 import json
 import random
@@ -519,6 +521,8 @@ class Individual:
     last_seen_generation: int = 0
     public_notes: List[str] = field(default_factory=list)
     apprenticeship: Optional[str] = None
+
+    rulings: List[Dict[str, Any]] = field(default_factory=list)
 
     def __post_init__(self):
         """Hardened with name/surname validation, ID uniqueness, and profile safety. Uses real surname field."""
@@ -2157,7 +2161,7 @@ class Village:
     def save_to_json(self, filepath: str = "census_archive.json", verbose: bool = True) -> None:
         """Save full state for real Archive/Open (includes all fields for roundtrip without clearing population on load)."""
         data = {
-            "schema_version": "0.5.0",
+            "schema_version": "0.5.1",
             "campaign_type": "shire",
             "name": self.name,
             "generation": self.generation,
@@ -2209,172 +2213,202 @@ class Village:
                 "last_seen_generation": getattr(p, 'last_seen_generation', 0),
                 "public_notes": getattr(p, 'public_notes', []),
                 "apprenticeship": getattr(p, 'apprenticeship', None),
+                "rulings": p.rulings,
                 "profile": p.profile.to_dict()
             }
             data["population"].append(ind_dict)
-        with open(filepath, "w") as f:
-            json.dump(data, f, indent=2, default=str)
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", dir=os.path.dirname(os.path.abspath(filepath)),
+                                             encoding="utf-8", delete=False) as stream:
+                temporary = stream.name
+                json.dump(data, stream, indent=2, default=str)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, filepath)
+        finally:
+            if temporary and os.path.exists(temporary):
+                os.unlink(temporary)
         if verbose:
             print(f"Shire archived to {filepath} with {len(self.population)} individuals.")
 
     def load_from_json(self, filepath: str = "census_archive.json", verbose: bool = True) -> bool:
-        """Real JSON reconstruction for Individual + TraitProfile. Loading does NOT clear population if archive fails; merges where possible."""
         try:
-            if not filepath or not isinstance(filepath, str):
-                raise ValueError("Invalid filepath")
-            with open(filepath, "r") as f:
-                data = json.load(f)
-            self.name = str(data.get("name", self.name))
-            self.generation = int(data.get("generation", self.generation))
-            self.global_nudges = dict(data.get("global_nudges", self.global_nudges))
-            self.history = list(data.get("history", self.history))
-            self.last_birth_ids = list(data.get("last_birth_ids", []))
-            # Do NOT clear population on load - reconstruct and append/restore to keep existing if partial fail
-            loaded_pop = []
-            for item in data.get("population", []):
-                try:
-                    profile_data = item.get("profile", {})
-                    profile = TraitProfile.from_dict(profile_data) if "affinities" in profile_data else create_random_profile()
-                    ind = Individual(
-                        id=item.get("id", str(uuid.uuid4())[:8]),
-                        name=item.get("name", "Unknown"),
-                        surname=item.get("surname", ""),
-                        gender=item.get("gender", "M"),
-                        age=item.get("age", 25),
-                        generation=item.get("generation", 0),
-                        mother_id=item.get("mother_id"),
-                        father_id=item.get("father_id"),
-                        siblings=item.get("siblings", []),
-                        household_id=item.get("household_id", ""),
-                        address_id=item.get("address_id", ""),
-                        jobs=item.get("jobs", []),
-                        public_status=item.get("public_status", "resident"),
-                        registered_birth=item.get("registered_birth", True),
-                        registered_death=item.get("registered_death", False),
-                        taxable=item.get("taxable", True),
-                        marital_status=item.get("marital_status", "single"),
-                        spouse_id=item.get("spouse_id"),
-                        last_seen_generation=item.get("last_seen_generation", 0),
-                        public_notes=item.get("public_notes", []),
-                        apprenticeship=item.get("apprenticeship"),
-                        profile=profile
-                    )
-                    ind.role_inclination = item.get("role_inclination", "none")
-                    ind.last_nudges = item.get("last_nudges", [])
-                    loaded_pop.append(ind)
-                except Exception as e:
-                    if verbose:
-                        print(f"Skipped one individual during load: {e}")
-                    continue
-            if loaded_pop:
-                self.population = loaded_pop  # replace only on successful full load
-                
-                # Reconstruct Shire
-                if "shire" in data:
-                    shire_data = data["shire"]
-                    self.shire = Shire(
-                        name=shire_data.get("name", self.name),
-                        generation=shire_data.get("generation", self.generation),
-                        bureau_favor=shire_data.get("bureau_favor", 50),
-                        local_trust=shire_data.get("local_trust", 75),
-                        cover_credibility=shire_data.get("cover_credibility", 80),
-                        public_backlog=shire_data.get("public_backlog", 0),
-                        active_settlement_id=shire_data.get("active_settlement_id", "settlement_1")
-                    )
-                    
-                    for sid, s_dict in shire_data.get("settlements", {}).items():
-                        self.shire.settlements[sid] = Settlement.from_dict(s_dict)
-                        
-                    for hid, h_dict in shire_data.get("households", {}).items():
-                        self.shire.households[hid] = Household.from_dict(h_dict)
-                        
-                    for ev_dict in shire_data.get("history", []):
-                        self.shire.history.append(CensusEvent.from_dict(ev_dict))
-                        
-                    for ls, ls_dict in shire_data.get("lineage_states", {}).items():
-                        self.shire.lineage_states[ls] = LineageState.from_dict(ls_dict)
-                        
-                    for c, c_dict in shire_data.get("cataclysms", {}).items():
-                        self.shire.cataclysms[c] = CataclysmState.from_dict(c_dict)
-                        
-                    for pid, irr_dict in shire_data.get("public_irregularities", {}).items():
-                        self.shire.public_irregularities[pid] = PublicIrregularity.from_dict(irr_dict)
-                        
-                    self.shire.docket_memory = list(shire_data.get("docket_memory", []))
-                    for wid, w_dict in shire_data.get("whispers", {}).items():
-                        self.shire.whispers[wid] = Whisper.from_dict(w_dict)
-                    for uid, u_dict in shire_data.get("unrest_records", {}).items():
-                        self.shire.unrest_records[uid] = UnrestRecord.from_dict(u_dict)
+            with open(filepath, encoding="utf-8") as stream:
+                data = json.load(stream)
+            candidate = Village()
+            candidate._restore_archive(data)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
+            if verbose:
+                print(f"Load failed: {error}")
+            return False
+        self.__dict__.update(candidate.__dict__)
+        if verbose:
+            print(f"Loaded archive from {filepath} with {len(self.population)} individuals.")
+        return True
+
+    def _restore_archive(self, data: Dict[str, Any]) -> None:
+        self.name = str(data.get("name", self.name))
+        self.generation = int(data.get("generation", self.generation))
+        self.global_nudges = dict(data.get("global_nudges", self.global_nudges))
+        self.history = list(data.get("history", self.history))
+        self.last_birth_ids = list(data.get("last_birth_ids", []))
+        population = data["population"]
+        if not isinstance(population, list):
+            raise ValueError("Population must be a list")
+        loaded_pop = []
+        ids = set()
+        for item in population:
+            person_id = item["id"]
+            if not isinstance(person_id, str) or len(person_id) < 4 or person_id in ids:
+                raise ValueError("Missing or duplicate person ID")
+            ids.add(person_id)
+            rulings = item.get("rulings", [])
+            if not isinstance(rulings, list):
+                raise ValueError("Invalid ruling history")
+            for ruling in rulings:
+                if (ruling["subject_id"] != person_id or not isinstance(ruling["basis"], dict)
+                        or not all(key in ruling for key in ("officer", "generation", "action", "outcome"))):
+                    raise ValueError("Invalid ruling record")
+                basis = ruling["basis"]
+                if (basis["identity"]["id"] != person_id
+                        or not isinstance(basis["profile"]["evidence"], list)
+                        or not isinstance(basis["bureau_notes"]["why_flagged"], list)
+                        or ruling["outcome"] not in ("applied", "deferred")):
+                    raise ValueError("Invalid ruling basis")
+            profile_data = item.get("profile", {})
+            if not isinstance(profile_data, dict):
+                raise ValueError("Invalid person profile")
+            if "schema_version" in data or profile_data:
+                if np.shape(profile_data.get("affinities")) != (18,):
+                    raise ValueError("Invalid archived affinities")
+                if "learned_expression" in profile_data and np.shape(profile_data["learned_expression"]) != (18,):
+                    raise ValueError("Invalid archived expression")
+
+            profile = TraitProfile.from_dict(profile_data) if "affinities" in profile_data else create_random_profile()
+            ind = Individual(
+                id=person_id,
+                name=item.get("name", "Unknown"),
+                surname=item.get("surname", ""),
+                gender=item.get("gender", "M"),
+                age=item.get("age", 25),
+                generation=item.get("generation", 0),
+                mother_id=item.get("mother_id"),
+                father_id=item.get("father_id"),
+                siblings=item.get("siblings", []),
+                household_id=item.get("household_id", ""),
+                address_id=item.get("address_id", ""),
+                jobs=item.get("jobs", []),
+                public_status=item.get("public_status", "resident"),
+                registered_birth=item.get("registered_birth", True),
+                registered_death=item.get("registered_death", False),
+                taxable=item.get("taxable", True),
+                marital_status=item.get("marital_status", "single"),
+                spouse_id=item.get("spouse_id"),
+                last_seen_generation=item.get("last_seen_generation", 0),
+                public_notes=item.get("public_notes", []),
+                apprenticeship=item.get("apprenticeship"),
+                rulings=rulings,
+                profile=profile
+            )
+            ind.role_inclination = item.get("role_inclination", "none")
+            ind.last_nudges = item.get("last_nudges", [])
+            loaded_pop.append(ind)
+        self.population = loaded_pop
+        if "shire" in data:
+            shire_data = data["shire"]
+            self.shire = Shire(
+                name=shire_data.get("name", self.name),
+                generation=shire_data.get("generation", self.generation),
+                bureau_favor=shire_data.get("bureau_favor", 50),
+                local_trust=shire_data.get("local_trust", 75),
+                cover_credibility=shire_data.get("cover_credibility", 80),
+                public_backlog=shire_data.get("public_backlog", 0),
+                active_settlement_id=shire_data.get("active_settlement_id", "settlement_1")
+            )
+
+            for sid, s_dict in shire_data.get("settlements", {}).items():
+                self.shire.settlements[sid] = Settlement.from_dict(s_dict)
+
+            for hid, h_dict in shire_data.get("households", {}).items():
+                self.shire.households[hid] = Household.from_dict(h_dict)
+
+            for ev_dict in shire_data.get("history", []):
+                self.shire.history.append(CensusEvent.from_dict(ev_dict))
+
+            for ls, ls_dict in shire_data.get("lineage_states", {}).items():
+                self.shire.lineage_states[ls] = LineageState.from_dict(ls_dict)
+
+            for c, c_dict in shire_data.get("cataclysms", {}).items():
+                self.shire.cataclysms[c] = CataclysmState.from_dict(c_dict)
+
+            for pid, irr_dict in shire_data.get("public_irregularities", {}).items():
+                self.shire.public_irregularities[pid] = PublicIrregularity.from_dict(irr_dict)
+
+            self.shire.docket_memory = list(shire_data.get("docket_memory", []))
+            for wid, w_dict in shire_data.get("whispers", {}).items():
+                self.shire.whispers[wid] = Whisper.from_dict(w_dict)
+            for uid, u_dict in shire_data.get("unrest_records", {}).items():
+                self.shire.unrest_records[uid] = UnrestRecord.from_dict(u_dict)
+        else:
+            # Run legacy migration
+            self.shire = Shire(name=self.name, generation=self.generation)
+
+            # Reconstruct settlement_1 (Eldergrove)
+            eldergrove = Settlement(id="settlement_1", name=self.name)
+            for ind in loaded_pop:
+                eldergrove.population_ids.append(ind.id)
+            self.shire.settlements["settlement_1"] = eldergrove
+            self.shire.active_settlement_id = "settlement_1"
+
+            # Synthesize households based on parents/surnames
+            families = {}
+            for ind in loaded_pop:
+                key = (ind.mother_id, ind.father_id)
+                if ind.mother_id or ind.father_id:
+                    if key not in families:
+                        families[key] = []
+                    families[key].append(ind)
                 else:
-                    # Run legacy migration
-                    self.shire = Shire(name=self.name, generation=self.generation)
-                    
-                    # Reconstruct settlement_1 (Eldergrove)
-                    eldergrove = Settlement(id="settlement_1", name=self.name)
-                    for ind in loaded_pop:
-                        eldergrove.population_ids.append(ind.id)
-                    self.shire.settlements["settlement_1"] = eldergrove
-                    self.shire.active_settlement_id = "settlement_1"
-                    
-                    # Synthesize households based on parents/surnames
-                    families = {}
-                    for ind in loaded_pop:
-                        key = (ind.mother_id, ind.father_id)
-                        if ind.mother_id or ind.father_id:
-                            if key not in families:
-                                families[key] = []
-                            families[key].append(ind)
-                        else:
-                            # Single or standalone
-                            key_single = (ind.surname, ind.id)
-                            families[key_single] = [ind]
-                            
-                    for key, members in families.items():
-                        hid = f"house_{uuid.uuid4().hex[:6]}"
-                        member_ids = [m.id for m in members]
-                        # Also include parents if they are in population
-                        p_ids = []
-                        if key[0] and key[0] not in member_ids:
-                            p_ids.append(key[0])
-                        if len(key) > 1 and key[1] and key[1] not in member_ids:
-                            p_ids.append(key[1])
-                        for pid in p_ids:
-                            if any(m.id == pid for m in loaded_pop):
-                                member_ids.insert(0, pid)
-                                
-                        address = f"House of {members[0].surname}, Eldergrove"
-                        household = Household(
-                            id=hid,
-                            settlement_id="settlement_1",
-                            address=address,
-                            member_ids=member_ids
-                        )
-                        self.shire.households[hid] = household
-                        eldergrove.household_ids.append(hid)
-                        
-                        for m in members:
-                            m.household_id = hid
-                            m.address_id = address
-                            
-                        # Also update parent individuals in population
-                        for pid in p_ids:
-                            p_ind = next((x for x in loaded_pop if x.id == pid), None)
-                            if p_ind:
-                                p_ind.household_id = hid
-                                p_ind.address_id = address
-            # Post-load reconciliation for shire integrity (PASS 5)
-            self.reconcile_shire()
-            if verbose:
-                print(f"Loaded archive from {filepath} with {len(self.population)} individuals restored (full state, no clear on failure).")
-            return True
-        except (FileNotFoundError, json.JSONDecodeError, KeyError, TypeError, ValueError) as e:
-            if verbose:
-                print(f"Load failed: {type(e).__name__} - {e}. Population preserved.")
-            return False
-        except Exception as e:
-            if verbose:
-                print(f"Unexpected load error: {e}. Population preserved.")
-            return False
+                    # Single or standalone
+                    key_single = (ind.surname, ind.id)
+                    families[key_single] = [ind]
+
+            for key, members in families.items():
+                hid = f"house_{uuid.uuid4().hex[:6]}"
+                member_ids = [m.id for m in members]
+                # Also include parents if they are in population
+                p_ids = []
+                if key[0] and key[0] not in member_ids:
+                    p_ids.append(key[0])
+                if len(key) > 1 and key[1] and key[1] not in member_ids:
+                    p_ids.append(key[1])
+                for pid in p_ids:
+                    if any(m.id == pid for m in loaded_pop):
+                        member_ids.insert(0, pid)
+
+                address = f"House of {members[0].surname}, Eldergrove"
+                household = Household(
+                    id=hid,
+                    settlement_id="settlement_1",
+                    address=address,
+                    member_ids=member_ids
+                )
+                self.shire.households[hid] = household
+                eldergrove.household_ids.append(hid)
+
+                for m in members:
+                    m.household_id = hid
+                    m.address_id = address
+
+                # Also update parent individuals in population
+                for pid in p_ids:
+                    p_ind = next((x for x in loaded_pop if x.id == pid), None)
+                    if p_ind:
+                        p_ind.household_id = hid
+                        p_ind.address_id = address
+        # Post-load reconciliation for shire integrity (PASS 5)
+        self.reconcile_shire()
 
     def monte_carlo_projection(self, num_sims: int = 12, years_per_sim: int = 3) -> Dict:
         """Run multiple short simulations under current decisions/nudges. Now factors in Status/Risk consequences and rare-child probability.
