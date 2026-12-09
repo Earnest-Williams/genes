@@ -4,6 +4,7 @@
 Exposes JSON-first command interface to query the village, profile, lineage,
 and run simulation steps, decisions, and save/load operations.
 """
+from copy import deepcopy
 import sys
 import json
 import os
@@ -13,14 +14,16 @@ from traits import TraitProfile, ELEMENTS, VALID_NUDGES, VALID_STATUSES, VALID_R
 from actions import get_school_recommendation
 
 class CensusAPI:
-    def __init__(self, village: Optional[Village] = None):
+    def __init__(self, village: Optional[Village] = None, archive_path: str = "census_archive.json"):
+        self.archive_path = archive_path
         if village is not None:
             self.village = village
         else:
             self.village = Village("Eldergrove")
             # Attempt to auto-load default archive, fallback to generating new
-            if os.path.exists("census_archive.json"):
-                self.village.load_from_json("census_archive.json", verbose=False)
+            if os.path.exists(self.archive_path):
+                if not self.village.load_from_json(self.archive_path, verbose=False):
+                    raise ValueError(f"Cannot open archive {self.archive_path}")
             else:
                 self.village.generate_initial_village(30, verbose=False)
 
@@ -189,7 +192,7 @@ class CensusAPI:
             generation=self.village.generation,
             reliability="confirmed"
         )
-        self.village.save_to_json("census_archive.json", verbose=False)
+        self.village.save_to_json(self.archive_path, verbose=False)
         next_suggested.append(f"case.get (id: {pid})")
         
         return {
@@ -210,15 +213,36 @@ class CensusAPI:
             raise ValueError(f"Individual not found with ID: {pid}")
 
         from actions import apply_action_rules
-        # Pass generation + actor for structured evidence (Defect 1). No post-action evidence duplication.
-        res = apply_action_rules(
-            ind,
-            action,
-            generation=self.village.generation,
-            shire_state=self.village.shire,
-            actor_name="Under-Shire Reeve"
-        )
-        self.village.save_to_json("census_archive.json", verbose=False)
+        from dossiers import build_case_dossier
+        from actions import ACTION_RULES
+        if action not in ACTION_RULES:
+            raise ValueError(f"Unknown action: {action}")
+        basis = build_case_dossier(self.village, pid, include_rulings=False)
+        old_profile = deepcopy(ind.profile)
+        old_nudges = list(ind.last_nudges)
+        shire = self.village.shire
+        resources = (shire.cover_credibility, shire.local_trust, shire.bureau_favor)
+        ruling_count = len(ind.rulings)
+        try:
+            res = apply_action_rules(
+                ind,
+                action,
+                generation=self.village.generation,
+                shire_state=self.village.shire,
+                actor_name="Under-Shire Reeve"
+            )
+            ind.rulings.append({
+                "subject_id": pid, "officer": "Under-Shire Reeve", "generation": self.village.generation,
+                "action": action, "outcome": "applied" if res["ok"] else "deferred",
+                "reason": res.get("error"), "basis": basis,
+            })
+            self.village.save_to_json(self.archive_path, verbose=False)
+        except Exception:
+            ind.profile = old_profile
+            ind.last_nudges = old_nudges
+            del ind.rulings[ruling_count:]
+            shire.cover_credibility, shire.local_trust, shire.bureau_favor = resources
+            raise
         next_suggested.extend([f"case.get (id: {pid})", "sim.advance"])
         return res
 
@@ -371,7 +395,7 @@ class CensusAPI:
                 if b.profile.exception_flags or b.profile.risk in ("High", "Critical") or is_magic:
                     new_anomalies.append(b_info)
 
-        self.village.save_to_json("census_archive.json", verbose=False)
+        self.village.save_to_json(self.archive_path, verbose=False)
         
         # Build structured report from shire.history (new events only for parity with GUI)
         new_events = self.village.shire.history[old_history_len:]
@@ -391,8 +415,9 @@ class CensusAPI:
         }
 
     def _cmd_archive_save(self, params: Dict, warnings: List[str], next_suggested: List[str]) -> Dict:
-        filepath = params.get("filepath", "census_archive.json")
+        filepath = params.get("filepath", self.archive_path)
         self.village.save_to_json(filepath, verbose=False)
+        self.archive_path = filepath
         return {
             "status": "Saved successfully",
             "filepath": filepath,
@@ -400,11 +425,12 @@ class CensusAPI:
         }
 
     def _cmd_archive_load(self, params: Dict, warnings: List[str], next_suggested: List[str]) -> Dict:
-        filepath = params.get("filepath", "census_archive.json")
+        filepath = params.get("filepath", self.archive_path)
         success = self.village.load_from_json(filepath, verbose=False)
         if not success:
             raise RuntimeError(f"Persistence framework failed to load archive: {filepath}")
             
+        self.archive_path = filepath
         next_suggested.append("state.summary")
         return {
             "status": "Loaded successfully",
@@ -554,149 +580,6 @@ class CensusAPI:
         return self._cmd_docket_list(params, warnings, next_suggested)
 
 
-    def _cmd_public_ledger(self, params: Dict, warnings: List[str], next_suggested: List[str]) -> List[Dict]:
-        return [{
-            "id": p.id,
-            "name": p.name,
-            "surname": p.surname,
-            "age": p.age,
-            "household_id": p.household_id,
-            "address_id": p.address_id,
-            "jobs": p.jobs,
-            "public_status": p.public_status,
-            "registered_birth": p.registered_birth,
-            "registered_death": p.registered_death,
-            "taxable": p.taxable
-        } for p in self.village.population]
-
-    def _cmd_public_irregularities(self, params: Dict, warnings: List[str], next_suggested: List[str]) -> List[Dict]:
-        irregs = []
-        for p in self.village.population:
-            if not p.registered_birth and p.public_status != "dead":
-                irregs.append({
-                    "type": "Unregistered Birth",
-                    "target_type": "individual",
-                    "target_id": p.id,
-                    "target_name": p.name,
-                    "description": f"Birth not registered in the hearth-roll for {p.name}."
-                })
-            if not p.household_id and p.public_status != "dead":
-                irregs.append({
-                    "type": "Address Mismatch",
-                    "target_type": "individual",
-                    "target_id": p.id,
-                    "target_name": p.name,
-                    "description": f"{p.name} has no registered household address."
-                })
-        
-        for hid, h in self.village.shire.households.items():
-            if h.public_compliance < 0.5:
-                irregs.append({
-                    "type": "Repeated Missed Audit",
-                    "target_type": "household",
-                    "target_id": hid,
-                    "target_name": h.address,
-                    "description": f"Household at {h.address} has low public compliance ({h.public_compliance:.2f})."
-                })
-            dead_members = [mid for mid in h.member_ids if self.village.get_individual(mid) and self.village.get_individual(mid).public_status == "dead"]
-            if dead_members:
-                irregs.append({
-                    "type": "Household Overcount",
-                    "target_type": "household",
-                    "target_id": hid,
-                    "target_name": h.address,
-                    "description": f"Household at {h.address} lists deceased members: {', '.join(dead_members)}."
-                })
-            for ir in h.irregularities:
-                irregs.append({
-                    "type": "Household Irregularity",
-                    "target_type": "household",
-                    "target_id": hid,
-                    "target_name": h.address,
-                    "description": ir
-                })
-        return irregs
-
-    def _cmd_public_household_get(self, params: Dict, warnings: List[str], next_suggested: List[str]) -> Dict:
-        hid = params.get("id")
-        if not hid:
-            raise ValueError("Parameter 'id' is required.")
-        h = self.village.shire.households.get(hid)
-        if not h:
-            raise ValueError(f"Household not found with ID: {hid}")
-            
-        members = []
-        for mid in h.member_ids:
-            p = self.village.get_individual(mid)
-            if p:
-                members.append({
-                    "id": p.id,
-                    "name": p.name,
-                    "age": p.age,
-                    "gender": p.gender,
-                    "public_status": p.public_status,
-                    "jobs": p.jobs
-                })
-                
-        return {
-            "id": h.id,
-            "settlement_id": h.settlement_id,
-            "address": h.address,
-            "trade": h.trade,
-            "public_compliance": h.public_compliance,
-            "last_audited_generation": h.last_audited_generation,
-            "irregularities": h.irregularities,
-            "members": members
-        }
-
-    def _cmd_public_file_correction(self, params: Dict, warnings: List[str], next_suggested: List[str]) -> Dict:
-        pid = params.get("id")
-        if not pid:
-            raise ValueError("Parameter 'id' is required.")
-        p = self.village.get_individual(pid)
-        if not p:
-            raise ValueError(f"Individual not found with ID: {pid}")
-            
-        new_jobs = params.get("jobs")
-        new_address = params.get("address_id")
-        new_household = params.get("household_id")
-        new_status = params.get("public_status")
-        
-        corrected = []
-        if new_jobs is not None:
-            p.jobs = new_jobs
-            corrected.append("jobs")
-        if new_address is not None:
-            p.address_id = new_address
-            corrected.append("address_id")
-        if new_household is not None:
-            old_h = self.village.shire.households.get(p.household_id)
-            if old_h and p.id in old_h.member_ids:
-                old_h.member_ids.remove(p.id)
-            p.household_id = new_household
-            new_h = self.village.shire.households.get(new_household)
-            if new_h and p.id not in new_h.member_ids:
-                new_h.member_ids.append(p.id)
-            corrected.append("household_id")
-        if new_status is not None:
-            p.public_status = new_status
-            corrected.append("public_status")
-            
-        self.village.shire.cover_credibility = min(100, self.village.shire.cover_credibility + 5)
-        self.village.shire.local_trust = min(100, self.village.shire.local_trust + 2)
-        
-        self.village.save_to_json("census_archive.json", verbose=False)
-        return {
-            "message": f"Corrected {', '.join(corrected)} for {p.name}.",
-            "individual": {
-                "id": p.id,
-                "name": p.name,
-                "jobs": p.jobs,
-                "household_id": p.household_id,
-                "public_status": p.public_status
-            }
-        }
-
     def _cmd_lineage_policy(self, params: Dict, warnings: List[str], next_suggested: List[str]) -> Dict:
         surname = params.get("surname")
         policy = params.get("policy")
@@ -725,7 +608,7 @@ class CensusAPI:
                 lstate.unresolved_flags.remove(policy_str)
                 lstate.compliance = min(100, lstate.compliance + 5)
                 
-        self.village.save_to_json("census_archive.json", verbose=False)
+        self.village.save_to_json(self.archive_path, verbose=False)
         return {
             "surname": surname,
             "policy": policy,
@@ -862,7 +745,7 @@ class CensusAPI:
             reliability="confirmed"
         )
         
-        self.village.save_to_json("census_archive.json", verbose=False)
+        self.village.save_to_json(self.archive_path, verbose=False)
         return {"id": ind.id, "field": field, "new_value": new_value, "status": "Corrected"}
 
     def _cmd_public_ledger(self, params: Dict, warnings: List[str], next_suggested: List[str]) -> List[Dict]:
@@ -1072,7 +955,7 @@ class CensusAPI:
                 if u.settlement_id == target_id:
                     u.resolved = True
             
-        self.village.save_to_json("census_archive.json", verbose=False)
+        self.village.save_to_json(self.archive_path, verbose=False)
         return audit_res.to_dict()
 
     def _cmd_whispers_list(self, params: Dict, warnings: List[str], next_suggested: List[str]) -> List[Dict]:

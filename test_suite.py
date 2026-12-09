@@ -148,7 +148,9 @@ class TestVersion05Pressure(unittest.TestCase):
     def setUp(self):
         self.village = Village("TestShire")
         self.village.generate_initial_shire(total_population=150, verbose=False)
-        self.api = CensusAPI(self.village)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.api = CensusAPI(self.village, os.path.join(directory.name, "census_archive.json"))
 
     def test_1_whisper_generation_from_unresolved_public_irregularity(self):
         irr_id = "test_irr_1"

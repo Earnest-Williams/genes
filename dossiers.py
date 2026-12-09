@@ -1,4 +1,5 @@
 """Shared logic for case dossier construction."""
+from copy import deepcopy
 from typing import Dict, Any, List
 from actions import validate_action, get_school_recommendation
 
@@ -46,7 +47,7 @@ def build_why_flagged(ind) -> List[str]:
         why_flagged.extend(ind.profile.exception_flags)
     return why_flagged
 
-def build_case_dossier(village, individual_id: str) -> Dict[str, Any]:
+def build_case_dossier(village, individual_id: str, *, include_rulings: bool = True) -> Dict[str, Any]:
     ind = village.get_individual(individual_id)
     if not ind:
         raise ValueError(f"Individual not found with ID: {individual_id}")
@@ -79,7 +80,8 @@ def build_case_dossier(village, individual_id: str) -> Dict[str, Any]:
         elif isinstance(e, dict) and "deferred_action" in e.get("tags", []):
             deferred_actions.append(e)
 
-    return {
+    return deepcopy({
+        **({"rulings": ind.rulings} if include_rulings else {}),
         "identity": {
             "id": ind.id,
             "name": ind.name,
@@ -103,6 +105,7 @@ def build_case_dossier(village, individual_id: str) -> Dict[str, Any]:
             "lineage_echoes": [le.to_dict() if hasattr(le, "to_dict") else le for le in ind.profile.lineage_echoes],
             "exception_flags": ind.profile.exception_flags,
             "seal_strength": ind.profile.seal_strength,
+            "affinities": ind.profile.affinities.tolist(),
             "expressed_capacity": ind.profile.expressed_capacity,
             "can_cast": ind.profile.can_cast,
             "elemental_alleles": ind.profile.elemental_alleles,
@@ -125,4 +128,4 @@ def build_case_dossier(village, individual_id: str) -> Dict[str, Any]:
             "last_nudges": ind.last_nudges
         },
         "action_history": getattr(ind, "last_nudges", [])
-    }
+    })

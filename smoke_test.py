@@ -2,6 +2,7 @@
 """Deterministic and rigorous smoke test for The Black Census.
 Verifies sibling resolution, seventh-son genealogical logic, birth advancement, and archive roundtrip.
 """
+import tempfile
 import sys
 import os
 import random
@@ -62,6 +63,11 @@ def test_json_stdout():
     return True
 
 def run_smoke_test():
+    with tempfile.TemporaryDirectory() as directory:
+        return _run_smoke_test(directory)
+
+
+def _run_smoke_test(directory):
     print("=== Black Census Deterministic Smoke Test ===")
     
     # Set fixed seeds for reproducibility
@@ -181,9 +187,9 @@ def run_smoke_test():
     )
     v.add_individual(override_ind)
     
-    v.save_to_json("test_archive.json")
+    v.save_to_json(os.path.join(directory, "test_archive.json"))
     v2 = Village("Reloaded")
-    v2.load_from_json("test_archive.json")
+    v2.load_from_json(os.path.join(directory, "test_archive.json"))
     print(f"Reloaded village size: {len(v2.population)} individuals")
 
     # Verify key fields survive exactly
@@ -244,7 +250,7 @@ def run_smoke_test():
     api_ok = True
     try:
         from census_api import CensusAPI
-        api = CensusAPI(v)
+        api = CensusAPI(v, os.path.join(directory, "census_archive.json"))
         
         # Test state.summary
         sum_res = api.execute("state.summary")
