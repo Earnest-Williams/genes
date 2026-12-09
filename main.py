@@ -227,6 +227,9 @@ def refresh_docket() -> None:
     docket_data = build_docket(village)
 
     with dpg.group(parent="docket_container"):
+        for case in docket_data["lineage_cases"]:
+            dpg.add_button(label=f"Reopen {case['ancestor_name']} ruling #{case['ruling_number']} — {case['descendant_name']}",
+                           callback=lambda s, a, pid: select_individual(pid), user_data=case["ancestor_id"])
         dpg.add_text("Urgent Cases (Unreviewed High/Critical Risk):", color=(255, 100, 100))
         if not docket_data["urgent_cases"]:
             dpg.add_text("  None", color=(150, 150, 150))
@@ -251,13 +254,16 @@ def refresh_docket() -> None:
         for p in docket_data["deferred_actions"][:10]:
             with dpg.group(horizontal=True):
                 dpg.add_button(label=f"Case: {p['name']}", callback=lambda s,a,u=p['id']: select_individual(u))
-                dpg.add_text(f" | Age: {p['age']} | Status: {p['status']} | Risk: {p['risk']}")
+                dpg.add_text(f" | {p['blocked_action']}: {p['reason']}")
 
         dpg.add_separator()
         dpg.add_text("Public Irregularities:", color=(255, 120, 120))
         if not docket_data["public_irregularities"]:
             dpg.add_text("  None", color=(150, 150, 150))
         for p in docket_data["public_irregularities"][:10]:
+            if p["target_type"] != "individual":
+                dpg.add_text(f"{p['type']} ({p['severity']})")
+                continue
             with dpg.group(horizontal=True):
                 dpg.add_button(label=f"Case: {p['name']}", callback=lambda s,a,u=p['id']: select_individual(u))
                 dpg.add_text(f" | Irregularities: {', '.join(p['irregularities'])}")
@@ -523,6 +529,14 @@ def update_detail_panel(ind: Individual):
                 dpg.add_text(f"  [Blocked] {act}: {err}", color=(255, 100, 100), wrap=380)
                 if "requires age" in (err or ""):
                     dpg.add_button(label=f"Defer Action: {act}", callback=submit_ruling, user_data=(ind.id, act), width=-1)
+        for case in dossier["lineage_cases"]:
+            dpg.add_text(f"{case['descendant_name']} manifested after {case['ancestor_name']}'s "
+                         f"ruling #{case['ruling_number']} ({case['action']}, generation {case['ruling_generation']}).", wrap=380)
+            for observation in case["later_evidence"]:
+                dpg.add_text(f"Generation {observation['generation']}: {observation['text']}", wrap=380)
+            other = "descendant" if case["ancestor_id"] == ind.id else "ancestor"
+            dpg.add_button(label=f"Open {case[other + '_name']}'s case",
+                           callback=lambda s, a, pid: select_individual(pid), user_data=case[other + "_id"])
         for number, ruling in enumerate(dossier["rulings"], 1):
             with dpg.tree_node(label=f"Ruling {number} | Generation {ruling['generation']} | {ruling['action']} | {ruling['outcome']}"):
                 dpg.add_text(f"Officer: {ruling['officer']}")

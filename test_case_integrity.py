@@ -90,6 +90,36 @@ class CaseIntegrityTests(unittest.TestCase):
         self.assertEqual(descendant["relations"]["mother_id"], child.id)
         self.assertEqual(descendant["profile"]["evidence"][-1]["generation"], 2)
 
+    def test_manifestation_reopens_only_prior_applied_family_rulings(self):
+        from traits import add_evidence
+
+        ancestor = self.person
+        ancestor.age = 1
+        ancestor.profile.risk = "Low"
+        for action in ("Recruit", "Monitor"):
+            self.api.execute("case.action", {"id": ancestor.id, "action": action})
+        parent = Individual(mother_id=ancestor.id)
+        child = Individual(father_id=parent.id, surname="Another surname")
+        unrelated = Individual(surname=ancestor.surname)
+        for person in (parent, child, unrelated):
+            self.village.add_individual(person)
+        self.village.generation = 2
+        for person in (child, unrelated):
+            add_evidence(person.profile, "Witnessed manifestation", origin_type="system",
+                         generation=2, tags=["rare_child"])
+        self.api.execute("case.action", {"id": parent.id, "action": "Monitor"})
+        self.village.save_to_json(self.path, False)
+        api = CensusAPI(archive_path=str(self.path))
+        cases = api.execute("docket.list")["result"]["lineage_cases"]
+        self.assertEqual(len(cases), 1)
+        case = cases[0]
+        self.assertEqual((case["relationship"], case["ruling_number"]), ("grandparent", 2))
+        self.assertEqual((case["ancestor_id"], case["descendant_id"]), (ancestor.id, child.id))
+        for pid in (ancestor.id, child.id):
+            self.assertEqual(api.execute("case.get", {"id": pid})["result"]["lineage_cases"], cases)
+        self.assertEqual(case["later_evidence"][0]["text"], "Witnessed manifestation")
+        self.assertNotIn("Witnessed manifestation", json.dumps(ancestor.rulings))
+
     def test_legacy_and_empty_archives(self):
         for filename in ["test_archive.json", "census_archive.json"]:
             self.assertTrue(self.village.load_from_json(ROOT / filename, False))

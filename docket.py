@@ -1,4 +1,5 @@
 """Shared logic for docket categorization."""
+from lineage_cases import lineage_cases
 from typing import Dict, Any, List
 
 def build_docket(village) -> Dict[str, List[Any]]:
@@ -71,6 +72,7 @@ def build_docket(village) -> Dict[str, List[Any]]:
             bureau_audit_risk.append({"reason": f"Settlement-level compliance collapse: {s.name}", "target_id": s.id})
 
     return {
+        "lineage_cases": lineage_cases(village),
         "urgent_cases": urgent_cases,
         "controlled_talent": controlled_talent,
         "deferred_actions": deferred_actions,
